@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Generic, Optional, TypeVar
 
-from ._utils import compact_strings
+from ._utils import compact_strings, validate_pin_id
 from .errors import MyOnePinError
 
 
-class PinsAPI:
+ResponseT = TypeVar("ResponseT")
+
+
+class PinsAPI(Generic[ResponseT]):
     def __init__(self, client: Any) -> None:
         self._client = client
 
@@ -22,7 +25,7 @@ class PinsAPI:
         image_base64: Optional[str] = None,
         nsfw: Optional[bool] = None,
         confirm_nsfw_age: Optional[bool] = None,
-    ) -> dict[str, Any]:
+    ) -> ResponseT:
         if type == "text" and not text:
             raise MyOnePinError("text is required for text pins.")
 
@@ -45,7 +48,7 @@ class PinsAPI:
             require_auth=True,
         )
 
-    def update(self, **kwargs: Any) -> dict[str, Any]:
+    def update(self, **kwargs: Any) -> ResponseT:
         return self.create(**kwargs)
 
     def current(
@@ -54,11 +57,22 @@ class PinsAPI:
         sort: str = "top",
         audience: str = "everyone",
         timeframe: str = "all",
-    ) -> dict[str, Any]:
+    ) -> ResponseT:
         return self._client._request(
             "GET",
             "/api/v1/pins/current",
             params={"sort": sort, "audience": audience, "timeframe": timeframe},
+        )
+
+    def vote(self, pin_id: str, value: int) -> ResponseT:
+        validate_pin_id(pin_id)
+        if type(value) is not int or value not in (-1, 1):
+            raise MyOnePinError("value must be 1 or -1.")
+        return self._client._request(
+            "PUT",
+            f"/api/v1/pins/{pin_id}/vote",
+            json={"value": value},
+            require_auth=True,
         )
 
 

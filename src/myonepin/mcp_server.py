@@ -10,7 +10,8 @@ try:
     from mcp.server.fastmcp import FastMCP
 except ImportError as exc:  # pragma: no cover
     raise SystemExit(
-        "MCP dependency is missing. Install with: pip install 'myonepin[mcp]'"
+        "MCP dependency is missing. Install with: "
+        "pip install 'myonepin[mcp] @ git+https://github.com/bmarasc1/myonepin-developers.git'"
     ) from exc
 
 
@@ -53,6 +54,42 @@ def get_pin_history(
 @mcp.tool()
 def search_pins(q: str) -> dict[str, Any]:
     return client.search.query(q=q)
+
+
+@mcp.tool()
+def list_comments(pin_id: str, sort: str = "newest", page: int = 0) -> dict[str, Any]:
+    """List comments on a pin, with sorting and pagination."""
+    return client.comments.list(pin_id, sort=sort, page=page)
+
+
+@mcp.tool()
+def create_comment(pin_id: str, text: str) -> dict[str, Any]:
+    """Post a comment on a pin."""
+    return client.comments.create(pin_id, text=text)
+
+
+@mcp.tool()
+def vote_pin(pin_id: str, value: int) -> dict[str, Any]:
+    """Upvote (1) or downvote (-1) a pin."""
+    return client.pins.vote(pin_id, value=value)
+
+
+@mcp.tool()
+def list_notifications(since: Optional[str] = None) -> dict[str, Any]:
+    """List account notifications, optionally since an ISO 8601 timestamp."""
+    return client.notifications.list(since=since)
+
+
+@mcp.tool()
+def list_topics() -> dict[str, Any]:
+    """List popular public topics."""
+    return client.topics.list()
+
+
+@mcp.tool()
+def get_penguins() -> dict[str, Any]:
+    """Get Daily Penguin standings and recent results."""
+    return client.penguins.get()
 
 
 @mcp.tool()

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 import pytest
@@ -92,3 +94,124 @@ def test_api_error_bubbles_with_payload() -> None:
 
     assert exc.value.status_code == 401
     assert exc.value.payload == {"error": "Authentication required."}
+
+
+PIN_ID = "65f0f326f8ef3bf70cd2c04f"
+
+
+@pytest.mark.parametrize(
+    ("operation", "method", "path", "params", "payload"),
+    [
+        (lambda c: c.comments.list(PIN_ID), "GET", f"/api/v1/pins/{PIN_ID}/comments",
+         {"sort": "newest", "page": 0}, None),
+        (lambda c: c.comments.list(PIN_ID, sort="top", page=2), "GET",
+         f"/api/v1/pins/{PIN_ID}/comments", {"sort": "top", "page": 2}, None),
+        (lambda c: c.comments.create(PIN_ID, text="Interesting!"), "POST",
+         f"/api/v1/pins/{PIN_ID}/comments", None, {"text": "Interesting!"}),
+        (lambda c: c.pins.vote(PIN_ID, value=-1), "PUT",
+         f"/api/v1/pins/{PIN_ID}/vote", None, {"value": -1}),
+        (lambda c: c.pins.vote(PIN_ID, value=1), "PUT",
+         f"/api/v1/pins/{PIN_ID}/vote", None, {"value": 1}),
+        (lambda c: c.notifications.list(), "GET", "/api/v1/me/notifications", {}, None),
+        (lambda c: c.notifications.list(since="2026-01-01T00:00:00Z"), "GET",
+         "/api/v1/me/notifications", {"since": "2026-01-01T00:00:00Z"}, None),
+        (lambda c: c.topics.list(), "GET", "/api/v1/topics", None, None),
+        (lambda c: c.penguins.get(), "GET", "/api/v1/penguins", None, None),
+    ],
+)
+def test_social_requests(operation: Any, method: str, path: str, params: Any, payload: Any) -> None:
+    session = FakeSession()
+    session.response = FakeResponse(200, {"result": "unchanged"})
+    client = MyOnePin(api_key="token", session=session)
+
+    assert operation(client) == {"result": "unchanged"}
+    call = session.calls[0]
+    assert call["method"] == method
+    assert call["url"] == f"https://myonepin.com{path}"
+    assert call["params"] == params
+    assert call["json"] == payload
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda c: c.comments.create(PIN_ID, "Hello"),
+        lambda c: c.pins.vote(PIN_ID, 1),
+        lambda c: c.notifications.list(),
+    ],
+)
+def test_social_authenticated_operations_require_key(operation: Any) -> None:
+    session = FakeSession()
+    with pytest.raises(MyOnePinError, match="requires api_key"):
+        operation(MyOnePin(session=session))
+    assert session.calls == []
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [lambda c: c.comments.list(PIN_ID), lambda c: c.topics.list(), lambda c: c.penguins.get()],
+)
+def test_social_public_operations_do_not_require_key(operation: Any) -> None:
+    session = FakeSession()
+    operation(MyOnePin(session=session))
+    assert "Authorization" not in session.calls[0]["headers"]
+
+
+@pytest.mark.parametrize("pin_id", ["", "../me", "65f0f326f8ef3bf70cd2c04g"])
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda c, pin_id: c.comments.list(pin_id),
+        lambda c, pin_id: c.comments.create(pin_id, "Hello"),
+        lambda c, pin_id: c.pins.vote(pin_id, 1),
+    ],
+)
+def test_social_operations_reject_invalid_pin_ids(operation: Any, pin_id: str) -> None:
+    session = FakeSession()
+    with pytest.raises(MyOnePinError, match="pin_id"):
+        operation(MyOnePin(api_key="token", session=session), pin_id)
+    assert session.calls == []
+
+
+@pytest.mark.parametrize("value", [0, 2, -2, True, 1.0, "1"])
+def test_vote_rejects_invalid_values(value: Any) -> None:
+    session = FakeSession()
+    with pytest.raises(MyOnePinError, match="value"):
+        MyOnePin(api_key="token", session=session).pins.vote(PIN_ID, value)
+    assert session.calls == []
+
+
+def test_mcp_social_tools_use_sdk(monkeypatch: Any) -> None:
+    try:
+        version("mcp")
+    except PackageNotFoundError:
+        pytest.skip("MCP dependency is not installed")
+    from myonepin import mcp_server
+
+    tool_names = {tool.name for tool in asyncio.run(mcp_server.mcp.list_tools())}
+    assert {
+        "list_comments", "create_comment", "vote_pin",
+        "list_notifications", "list_topics", "get_penguins",
+    } <= tool_names
+
+    session = FakeSession()
+    monkeypatch.setattr(mcp_server, "client", MyOnePin(api_key="token", session=session))
+    mcp_server.list_comments(PIN_ID, sort="top", page=2)
+    mcp_server.create_comment(PIN_ID, "Hello")
+    mcp_server.vote_pin(PIN_ID, -1)
+    mcp_server.list_notifications("2026-01-01T00:00:00Z")
+    mcp_server.list_topics()
+    mcp_server.get_penguins()
+
+    assert [(call["method"], call["url"].removeprefix("https://myonepin.com")) for call in session.calls] == [
+        ("GET", f"/api/v1/pins/{PIN_ID}/comments"),
+        ("POST", f"/api/v1/pins/{PIN_ID}/comments"),
+        ("PUT", f"/api/v1/pins/{PIN_ID}/vote"),
+        ("GET", "/api/v1/me/notifications"),
+        ("GET", "/api/v1/topics"),
+        ("GET", "/api/v1/penguins"),
+    ]
+    assert session.calls[0]["params"] == {"sort": "top", "page": 2}
+    assert session.calls[1]["json"] == {"text": "Hello"}
+    assert session.calls[2]["json"] == {"value": -1}
+    assert session.calls[3]["params"] == {"since": "2026-01-01T00:00:00Z"}

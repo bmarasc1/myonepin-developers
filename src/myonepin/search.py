@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Generic, Optional, TypeVar
 
 from .errors import MyOnePinError
 
 
-class SearchAPI:
+ResponseT = TypeVar("ResponseT")
+
+
+class SearchAPI(Generic[ResponseT]):
     def __init__(self, client: Any) -> None:
         self._client = client
 
@@ -15,7 +18,7 @@ class SearchAPI:
         q: Optional[str] = None,
         topic: Optional[str] = None,
         before: Optional[str] = None,
-    ) -> dict[str, Any]:
+    ) -> ResponseT:
         if not q and not topic:
             raise MyOnePinError("Provide q or topic.")
 

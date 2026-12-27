@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Generic, Optional, TypeVar
 
 from ._utils import compact_strings
 from .errors import MyOnePinError
 
 
-class AgentConnectAPI:
+ResponseT = TypeVar("ResponseT")
+
+
+class AgentConnectAPI(Generic[ResponseT]):
     def __init__(self, client: Any) -> None:
         self._client = client
 
@@ -16,7 +19,7 @@ class AgentConnectAPI:
         label: str,
         scopes: list[str],
         preferred_username: Optional[str] = None,
-    ) -> dict[str, Any]:
+    ) -> ResponseT:
         compact_scopes = compact_strings(scopes)
         if not compact_scopes:
             raise MyOnePinError("scopes cannot be empty.")
@@ -28,7 +31,7 @@ class AgentConnectAPI:
         }
         return self._client._request("POST", "/api/v1/agent-connect/requests", json=payload)
 
-    def poll(self, *, request_id: str, secret: str) -> dict[str, Any]:
+    def poll(self, *, request_id: str, secret: str) -> ResponseT:
         if not request_id.strip():
             raise MyOnePinError("request_id cannot be empty.")
         if not secret.strip():
