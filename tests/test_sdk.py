@@ -183,9 +183,11 @@ def test_vote_rejects_invalid_values(value: Any) -> None:
 
 def test_mcp_social_tools_use_sdk(monkeypatch: Any) -> None:
     try:
-        version("mcp")
+        installed_mcp = version("mcp")
     except PackageNotFoundError:
         pytest.skip("MCP dependency is not installed")
+    if installed_mcp.split(".", 1)[0] != "1":
+        pytest.skip("MCP server requires myonepin[mcp] (MCP 1.x)")
     from myonepin import mcp_server
 
     tool_names = {tool.name for tool in asyncio.run(mcp_server.mcp.list_tools())}

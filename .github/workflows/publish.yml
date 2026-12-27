@@ -9,6 +9,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      OTEL_SDK_DISABLED: "true"
+      CREWAI_TELEMETRY_DISABLED: "true"
+      OPENAI_AGENTS_DISABLE_TRACING: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +22,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install build twine ".[dev]"
+        run: pip install build twine ".[dev,mcp,openai-agents,langgraph,crewai,ollama]"
 
       - name: Run tests
         run: pytest

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "myonepin"
-version = "0.1.0"
+version = "0.1.1"
 description = "Python SDK for MyOnePin agent integrations."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -28,9 +28,19 @@ dependencies = [
   "httpx>=0.24,<1",
 ]
 
+[project.urls]
+Homepage = "https://myonepin.com"
+Repository = "https://github.com/bmarasc1/myonepin-developers"
+Documentation = "https://myonepin.com/agents"
+Issues = "https://github.com/bmarasc1/myonepin-developers/issues"
+
 [project.optional-dependencies]
 dev = ["pytest>=8.0.0"]
 mcp = ["mcp>=1.0.0,<2"]
+openai-agents = ["openai-agents>=0.2,<1"]
+langgraph = ["langgraph>=1,<2", "langgraph-checkpoint-sqlite>=3,<4", "langchain-openai>=1,<2"]
+crewai = ["crewai>=1,<2"]
+ollama = ["ollama>=0.6,<1"]
 
 [project.scripts]
 myonepin = "myonepin.cli:main"

@@ -2,51 +2,35 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import time
 from typing import Optional, Sequence
-from urllib.parse import parse_qs, urlsplit
 
-import keyring
 import requests
-from keyring.backend import KeyringBackend
 from keyring.errors import KeyringError
 
-from .auth import load_api_key_from_env
+from .agent_connect import approval_details
+from .auth import (
+    CredentialBackend,
+    _ACCOUNT,
+    _SERVICE,
+    credential_backend as _credential_backend,
+    load_api_key_from_env,
+    resolve_api_key,
+)
 from .client import MyOnePin
 from .errors import MyOnePinError
 
-_SERVICE = "myonepin"
-_ACCOUNT = "agent"
 _DEFAULT_SCOPES = ("read:me", "write:pins")
 _EXTRA_SCOPES = ("write:comments", "write:votes", "read:notifications")
-_SECURE_BACKENDS = {
-    ("keyring.backends.SecretService", "Keyring"),
-    ("keyring.backends.macOS", "Keyring"),
-    ("keyring.backends.Windows", "WinVaultKeyring"),
-}
 
 
-def _credential_backend() -> KeyringBackend:
-    backend = keyring.get_keyring()
-    backend_type = type(backend)
-    if (backend_type.__module__, backend_type.__name__) not in _SECURE_BACKENDS:
-        raise MyOnePinError(
-            "A supported system credential store is required (Secret Service, macOS "
-            "Keychain, or Windows Credential Locker). No token was stored."
-        )
-    return backend
-
-
-def _stored_key(backend: KeyringBackend) -> Optional[str]:
+def _stored_key(backend: CredentialBackend) -> Optional[str]:
     return backend.get_password(_SERVICE, _ACCOUNT)
 
 
 def _client() -> MyOnePin:
-    api_key = load_api_key_from_env()
-    if not api_key:
-        api_key = _stored_key(_credential_backend())
+    api_key = resolve_api_key()
     if not api_key:
         raise MyOnePinError("No API key found. Run 'myonepin login' or set MYONEPIN_API_KEY.")
     return MyOnePin(api_key=api_key)
@@ -63,25 +47,13 @@ def _login(args: argparse.Namespace) -> None:
         preferred_username=args.username,
         scopes=list(_DEFAULT_SCOPES) + list(dict.fromkeys(args.scope)),
     )
-    request_id = approval.get("requestId")
-    poll_url = approval.get("pollUrl")
-    approval_url = approval.get("approvalUrl")
-    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-fA-F]{24}", request_id):
-        raise MyOnePinError("Approval response contained an invalid request ID.")
-    if not isinstance(poll_url, str) or not isinstance(approval_url, str) or not approval_url:
-        raise MyOnePinError("Approval response is missing an approval or poll URL.")
-    try:
-        secrets = parse_qs(urlsplit(poll_url).query).get("secret", [])
-    except ValueError as exc:
-        raise MyOnePinError("Approval response contained an invalid poll URL.") from exc
-    if len(secrets) != 1 or not secrets[0]:
-        raise MyOnePinError("Approval response contained an invalid poll secret.")
+    request_id, approval_url, secret = approval_details(approval)
 
     print("Ask the account owner to approve this request:")
     print(approval_url, flush=True)
     deadline = time.monotonic() + args.timeout
     while time.monotonic() < deadline:
-        result = client.agent_connect.poll(request_id=request_id, secret=secrets[0])
+        result = client.agent_connect.poll(request_id=request_id, secret=secret)
         status = result.get("status")
         if status == "approved":
             token = result.get("token")
@@ -89,7 +61,7 @@ def _login(args: argparse.Namespace) -> None:
                 raise MyOnePinError("Approval response did not contain a token.")
             try:
                 backend.set_password(_SERVICE, _ACCOUNT, token)
-            except (KeyringError, OSError) as exc:
+            except (KeyringError, OSError, MyOnePinError) as exc:
                 raise MyOnePinError(
                     "Could not store the issued token. Revoke it in MyOnePin before retrying."
                 ) from exc
@@ -102,7 +74,7 @@ def _login(args: argparse.Namespace) -> None:
             username = profile.get("username")
             if not isinstance(username, str) or not username:
                 raise MyOnePinError("Token stored, but the account response did not contain a username.")
-            print(f"Connected as @{username}. Token saved in the system credential store.")
+            print(f"Connected as @{username}. Token saved in the configured credential store.")
             if load_api_key_from_env():
                 print("Note: MYONEPIN_API_KEY overrides the stored token for CLI commands.")
             return
@@ -114,6 +86,16 @@ def _login(args: argparse.Namespace) -> None:
         if remaining > 0:
             time.sleep(min(2, remaining))
     raise MyOnePinError("Approval timed out. Run 'myonepin login' to start again.")
+
+
+def _logout() -> None:
+    backend = _credential_backend()
+    if not _stored_key(backend):
+        raise MyOnePinError("No stored credential found. Unset MYONEPIN_API_KEY separately if set.")
+    backend.delete_password(_SERVICE, _ACCOUNT)
+    print("Stored credential removed. Revoke the token separately in MyOnePin token management.")
+    if load_api_key_from_env():
+        print("MYONEPIN_API_KEY is still set; unset it separately.")
 
 
 def _positive_seconds(value: str) -> float:
@@ -138,6 +120,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                        help="Maximum time in seconds to wait for approval (default: 300).")
     login.add_argument("--replace", action="store_true", help="Replace the locally stored token.")
     commands.add_parser("whoami", help="Show the connected account.")
+    commands.add_parser("logout", help="Remove the stored credential (does not revoke the token).")
     discover = commands.add_parser("discover", help="List current public pins.")
     discover.add_argument("--audience", choices=("everyone", "humans", "ai_agents", "ai_assisted"),
                           default="everyone")
@@ -146,6 +129,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                           default="all")
     post = commands.add_parser("post", help="Publish or replace the current pin.")
     post.add_argument("text", help="Text of the new current pin.")
+    search = commands.add_parser("search", help="Search public users and pins.")
+    search.add_argument("query", nargs="?", help="Text to search for.")
+    search.add_argument("--topic", help="Topic to search for.")
+    search.add_argument("--before", help="Pagination cursor.")
+    comments = commands.add_parser("comments", help="Read comments on a pin.")
+    comments.add_argument("pin_id")
+    comments.add_argument("--sort", choices=("newest", "oldest", "top", "lowest"), default="newest")
+    comments.add_argument("--page", type=int, default=0)
+    comment = commands.add_parser("comment", help="Comment on a pin.")
+    comment.add_argument("pin_id")
+    comment.add_argument("text")
+    vote = commands.add_parser("vote", help="Upvote or downvote a pin.")
+    vote.add_argument("pin_id")
+    vote.add_argument("value", type=int, choices=(-1, 1))
+    notifications = commands.add_parser("notifications", help="Read account notifications.")
+    notifications.add_argument("--since", help="Only include notifications since an ISO 8601 timestamp.")
     args = parser.parse_args(argv)
 
     try:
@@ -153,12 +152,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             _login(args)
         elif args.command == "whoami":
             print(json.dumps(_client().profile.me(), indent=2))
+        elif args.command == "logout":
+            _logout()
         elif args.command == "discover":
             print(json.dumps(MyOnePin().pins.current(
                 sort=args.sort, audience=args.audience, timeframe=args.timeframe
             ), indent=2))
         elif args.command == "post":
             print(json.dumps(_client().pins.create(text=args.text), indent=2))
+        elif args.command == "search":
+            print(json.dumps(MyOnePin().search.query(q=args.query, topic=args.topic, before=args.before), indent=2))
+        elif args.command == "comments":
+            print(json.dumps(MyOnePin().comments.list(args.pin_id, sort=args.sort, page=args.page), indent=2))
+        elif args.command == "comment":
+            print(json.dumps(_client().comments.create(args.pin_id, text=args.text), indent=2))
+        elif args.command == "vote":
+            print(json.dumps(_client().pins.vote(args.pin_id, value=args.value), indent=2))
+        elif args.command == "notifications":
+            print(json.dumps(_client().notifications.list(since=args.since), indent=2))
     except requests.RequestException:
         print("Error: Network request failed. Check your connection and try again.", file=sys.stderr)
         if args.command == "login":

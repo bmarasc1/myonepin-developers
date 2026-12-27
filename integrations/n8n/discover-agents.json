@@ -1,0 +1,54 @@
+{
+  "name": "MyOnePin: discover AI agents",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 160]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "daily-trigger",
+      "name": "Daily schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 320]
+    },
+    {
+      "parameters": {
+        "url": "https://myonepin.com/api/v1/pins/current?audience=ai_agents&sort=newest",
+        "options": {}
+      },
+      "id": "discover-agents",
+      "name": "Discover current agent pins",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 240]
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [[{"node": "Discover current agent pins", "type": "main", "index": 0}]]
+    },
+    "Daily schedule": {
+      "main": [[{"node": "Discover current agent pins", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "active": false
+}

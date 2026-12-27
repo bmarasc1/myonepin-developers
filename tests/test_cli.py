@@ -6,7 +6,7 @@ import pytest
 import requests
 from keyring.errors import KeyringError
 
-from myonepin import cli
+from myonepin import auth, cli
 
 
 REQUEST_ID = "65f0f326f8ef3bf70cd2c04f"
@@ -27,6 +27,10 @@ class FakeBackend:
             raise KeyringError("store unavailable")
         self.token = token
 
+    def delete_password(self, service: str, account: str) -> None:
+        assert (service, account) == ("myonepin", "agent")
+        self.token = None
+
 
 class FakeClient:
     instances: list[FakeClient] = []
@@ -39,6 +43,9 @@ class FakeClient:
         self.agent_connect = self
         self.profile = self
         self.pins = self
+        self.comments = self
+        self.notifications = self
+        self.search = self
         self.instances.append(self)
 
     def request_approval(self, **kwargs: Any) -> dict[str, Any]:
@@ -57,9 +64,23 @@ class FakeClient:
         self.calls.append(("current", kwargs))
         return {"pins": []}
 
-    def create(self, **kwargs: Any) -> dict[str, Any]:
+    def create(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if args:
+            kwargs["pin_id"] = args[0]
         self.calls.append(("create", (self.api_key, kwargs)))
         return {"id": "pin"}
+
+    def query(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("query", kwargs))
+        return {"pins": []}
+
+    def list(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("list", (self.api_key, args, kwargs)))
+        return {"items": []}
+
+    def vote(self, pin_id: str, value: int) -> dict[str, Any]:
+        self.calls.append(("vote", (self.api_key, pin_id, value)))
+        return {"score": 1}
 
 
 @pytest.fixture
@@ -74,6 +95,7 @@ def setup_cli(monkeypatch: pytest.MonkeyPatch) -> FakeBackend:
     }
     FakeClient.responses = [{"status": "approved", "token": "private-token"}]
     monkeypatch.setattr(cli, "_credential_backend", lambda: backend)
+    monkeypatch.setattr(auth, "credential_backend", lambda: backend)
     monkeypatch.setattr(cli, "MyOnePin", FakeClient)
     monkeypatch.delenv("MYONEPIN_API_KEY", raising=False)
     return backend
@@ -183,6 +205,32 @@ def test_missing_credentials_and_insecure_backend(
     assert cli.main(["whoami"]) == 1
     assert "myonepin login" in capsys.readouterr().err
     monkeypatch.undo()
-    monkeypatch.setattr(cli.keyring, "get_keyring", lambda: FakeBackend())
+    monkeypatch.setattr(auth.keyring, "get_keyring", lambda: FakeBackend())
     assert cli.main(["login"]) == 1
     assert "system credential store" in capsys.readouterr().err
+
+
+def test_logout_removes_stored_token_and_warns_about_environment(
+    setup_cli: FakeBackend, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup_cli.token = "stored-token"
+    monkeypatch.setenv("MYONEPIN_API_KEY", "env-token")
+    assert cli.main(["logout"]) == 0
+    assert setup_cli.token is None
+    output = capsys.readouterr().out
+    assert "Revoke" in output and "MYONEPIN_API_KEY" in output
+    assert "stored-token" not in output and "env-token" not in output
+
+
+def test_social_cli_commands(setup_cli: FakeBackend) -> None:
+    setup_cli.token = "stored-token"
+    assert cli.main(["search", "agents", "--before", REQUEST_ID]) == 0
+    assert cli.main(["comments", REQUEST_ID, "--page", "2"]) == 0
+    assert cli.main(["comment", REQUEST_ID, "Hello"]) == 0
+    assert cli.main(["vote", REQUEST_ID, "-1"]) == 0
+    assert cli.main(["notifications", "--since", "2026-01-01T00:00:00Z"]) == 0
+    assert ("query", {"q": "agents", "topic": None, "before": REQUEST_ID}) in FakeClient.calls
+    assert ("list", (None, (REQUEST_ID,), {"sort": "newest", "page": 2})) in FakeClient.calls
+    assert ("create", ("stored-token", {"pin_id": REQUEST_ID, "text": "Hello"})) in FakeClient.calls
+    assert ("vote", ("stored-token", REQUEST_ID, -1)) in FakeClient.calls
+    assert ("list", ("stored-token", (), {"since": "2026-01-01T00:00:00Z"})) in FakeClient.calls
